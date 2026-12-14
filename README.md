@@ -4,7 +4,7 @@
 > **USN:** `1MJ24CD044`  
 > **Tech Stack:** HTML5, CSS3, Vanilla JavaScript, PHP 8+ (PDO), MySQL 8 / MariaDB
 
-A clean, responsive, role-based **Health Checkup Record Management System** designed to run out of the box on **XAMPP** or **LAMP**. It normalizes clinical data across `doctor`, `patient`, `checkup`, and `test_result` tables, dynamically computes patient age from `date_of_birth`, enforces client-side and server-side validation, and supports printable chronological visit reports.
+A clean, responsive, role-based **Health Checkup Record Management System** featuring individual patient registration (with unique username & bcrypt-hashed password), patient self-entered intake details, Receptionist checkup booking, Doctor vitals & diagnosis entry, Lab Technician test results, dynamic age calculation, and printable chronological visit reports.
 
 ---
 
@@ -20,18 +20,23 @@ health-checkup-system/
 ├── config/
 │   └── db.php                 # PDO MySQL connection configuration
 ├── includes/
-│   ├── auth.php               # Session handling, CSRF tokens, RBAC matrix, age helper
+│   ├── auth.php               # Session handling, CSRF tokens, RBAC matrix, shared helpers
 │   ├── header.php             # Role-filtered sidebar navigation & topbar
 │   └── footer.php             # Shared footer & script loader
-├── index.php                  # Role-based login screen + 1-click demo role switcher
+├── index.php                  # Role-based login (staff & patient accounts) + demo switcher
+├── register.php               # Patient self-registration (own username, bcrypt password & intake)
+├── patient_profile.php        # Patient self-service portal to update phone & intake details
 ├── logout.php                 # Session teardown
-├── dashboard.php              # Role-aware metrics, follow-ups, and quick actions
-├── patients.php               # Patient registration (live age preview) & directory
-├── checkups.php               # Checkup, vitals, diagnosis & follow-up entry
+├── dashboard.php              # Role-aware metrics, follow-ups, intake summary & quick actions
+├── patients.php               # Staff patient registration/verification & quick search directory
+├── checkups.php               # Receptionist checkup booking & Doctor vitals/diagnosis entry
 ├── test_results.php           # Multi-row lab test results entry linked to checkup_id
-├── history.php                # Search by Name / Patient ID + chronological timeline & Print
+├── history.php                # Search by Name / Patient ID + intake details + timeline & Print
 ├── doctors.php                # Doctors directory & Admin doctor management
 ├── database.sql               # Normalized MySQL schema + sample seed records
+├── start_website.bat          # 1-click Windows local launcher (MySQL 8.4 + PHP 8.3)
+├── vercel.json                # Vercel static demo configuration
+├── vercel-public/             # Interactive Vercel demo build
 └── README.md                  # Setup & demonstration guide
 ```
 
@@ -40,11 +45,12 @@ health-checkup-system/
 ## Database Schema (Normalized MySQL)
 
 1. **`doctor`** (`doctor_id` PK, `name`, `specialization`, `email`)
-2. **`patient`** (`patient_id` PK, `name`, `date_of_birth`, `gender`, `phone`)
+2. **`patient`** (`patient_id` PK, `name`, `date_of_birth`, `gender`, `phone`, `username` UNIQUE, `password_hash`, `intake_notes`)
    - *Design Note:* `age` is **never stored redundantly**; it is computed dynamically using `TIMESTAMPDIFF(YEAR, date_of_birth, CURDATE())` in SQL and `DateTimeImmutable::diff()` in PHP, with a live JavaScript preview during registration.
 3. **`checkup`** (`checkup_id` PK, `patient_id` FK → `patient`, `doctor_id` FK → `doctor`, `checkup_date`, `blood_pressure`, `weight_kg`, `diagnosis`, `next_visit_date`)
+   - Receptionists can book checkups (initially `NULL` vitals/diagnosis), and Doctors complete/update vitals (`blood_pressure`, `weight_kg`), `diagnosis`, and `next_visit_date`.
 4. **`test_result`** (`result_id` PK, `checkup_id` FK → `checkup`, `test_name`, `result_value`, `unit`)
-5. **`users`** (`user_id` PK, `username`, `password_hash`, `full_name`, `role`, `linked_doctor_id`, `linked_patient_id`) — powers role-based authentication.
+5. **`users`** (`user_id` PK, `username`, `password_hash`, `full_name`, `role`, `linked_doctor_id`) — powers staff role-based authentication (`Admin`, `Receptionist`, `Doctor`, `Lab Technician`), while registered patients authenticate directly against `patient.username` + `patient.password_hash`.
 
 ---
 
@@ -52,57 +58,34 @@ health-checkup-system/
 
 ### Option A: Windows (XAMPP)
 
-1. **Install & Start XAMPP**
-   - Open **XAMPP Control Panel**.
-   - Start **Apache** and **MySQL**.
-2. **Copy Project Files**
-   - Copy this entire project folder into `C:\xampp\htdocs\health-report\` (or any folder name under `htdocs`).
-3. **Import `database.sql`**
-   - Open `http://localhost/phpmyadmin` in your browser.
-   - Click **Import** → **Choose File** → select `database.sql` → click **Import** (or **Go**).
-   - This automatically creates the `health_checkup_db` database, all 5 tables, foreign keys, sample patients/doctors/checkups/test results, and demo user accounts.
-4. **Verify Database Credentials (`config/db.php`)**
-   - Default XAMPP MySQL settings (`host: 127.0.0.1`, `user: root`, `password: ""`, `database: health_checkup_db`) already match `config/db.php`.
-   - Update `DB_USER` / `DB_PASS` in `config/db.php` only if your MySQL root user has a password.
-5. **Launch the Application**
-   - Open `http://localhost/health-report/` in your browser.
+1. **Start XAMPP:** Open **XAMPP Control Panel** and start **Apache** and **MySQL**.
+2. **Copy Project Files:** Copy this project folder into `C:\xampp\htdocs\health-report\`.
+3. **Import `database.sql`:** Open `http://localhost/phpmyadmin`, go to **Import**, select `database.sql`, and run it.
+4. **Launch:** Open `http://localhost/health-report/` in your browser.
 
-### Option B: Linux / macOS (LAMP)
+### Option B: Windows (1-Click Local Launcher)
+If PHP 8.3 & MySQL 8.4 are installed via the project setup, double-click `start_website.bat` to start MySQL, start PHP on `http://127.0.0.1:8080`, and open the app automatically.
 
-1. Ensure PHP (`>= 8.0` with `pdo_mysql`) and MySQL/MariaDB are installed and running.
-2. Import the database via terminal:
-   ```bash
-   mysql -u root -p < database.sql
-   ```
-3. Either copy the folder to `/var/www/html/health-report` or run PHP's built-in development server directly inside the project directory:
-   ```bash
-   php -S localhost:8080
-   ```
-4. Open `http://localhost:8080` in your browser.
+### Option C: Linux / macOS (LAMP)
+```bash
+mysql -u root -p < database.sql
+php -S localhost:8080
+```
+Open `http://localhost:8080`.
 
 ---
 
 ## Demo Accounts & Role-Based Access Control (RBAC)
 
 All seeded demo accounts use the password: **`password`**  
-You can also use the **Quick Demo Role Switcher** cards directly on the login screen (`index.php`) for 1-click sign-in during a live presentation.
+New patients can also register their own unique username & password via **New Patient? Register** (`register.php`) on the login screen.
 
 | Role | Username | Password | Permissions |
 | :--- | :--- | :--- | :--- |
-| **Admin** | `admin` | `password` | Full access to dashboard, doctors, patients, checkups, lab results, and history |
-| **Receptionist** | `reception` | `password` | Register/edit patients, view upcoming follow-ups, search/print history |
-| **Doctor** | `doctor` | `password` | View patients, log/edit checkups, vitals, diagnosis & follow-ups, view lab results & history |
-| **Lab Technician** | `labtech` | `password` | View checkups, enter/delete multi-row lab test results, view history |
-| **Patient** | `patient` | `password` | Scoped read-only dashboard & personal chronological checkup history (`PAT-1001` Aarav Sharma) |
-
----
-
-## Key Features & Validation Highlights
-
-- **Live Age Preview & Dynamic SQL Age:** Typing a Date of Birth in `patients.php` immediately previews age in JavaScript; database queries compute age via `TIMESTAMPDIFF`.
-- **Client-Side + Server-Side Validation (`assets/js/validation.js`):**
-  - Patient ID format (`PAT-XXXX`), 10–15 digit phone numbers, valid non-future DOB.
-  - Blood pressure format (`Systolic/Diastolic`, e.g., `120/80`) with realistic clinical bounds (`60–260 / 35–160 mmHg`, systolic > diastolic).
-  - Positive weight (`0.5–350 kg`), non-future checkup dates, and `next_visit_date >= checkup_date`.
-- **Multi-Row Lab Results:** Add multiple diagnostic tests (`test_name`, `result_value`, `unit`) in a single atomic transaction linked to a `checkup_id`.
-- **Printable Clinical Report:** Search any patient by name or ID in `history.php` and click **Print Report** for a clean print layout (`@media print`).
+| **Admin** | `admin` | `password` | Full access to doctors, patients, checkups, lab results, and history |
+| **Receptionist** | `reception` | `password` | Register/verify patients, view patient intake details, book checkups, view/print history |
+| **Doctor** | `doctor` | `password` | View patient profiles & intake details, record vitals (`blood_pressure`, `weight_kg`), `diagnosis`, `next_visit_date`, review lab results |
+| **Lab Technician** | `labtech` | `password` | View checkups, attach/delete multi-row lab test results (`test_name`, `result_value`, `unit`) |
+| **Patient #1** | `patient` | `password` | Aarav Sharma (`PAT-1001`) — update own phone & `intake_notes`, view checkup history & upcoming follow-ups |
+| **Patient #2** | `priya` | `password` | Priya Deshmukh (`PAT-1002`) — update own phone & `intake_notes`, view checkup history & follow-ups |
+| **New Patient** | *(Self-Signup)* | *(Custom)* | Click **Register New Patient** on login screen to create a new `PAT-XXXX` account with custom login |

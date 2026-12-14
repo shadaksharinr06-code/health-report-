@@ -72,12 +72,12 @@ if (!$isPatientRole) {
     } elseif ($selectedPatientId === '') {
         // Show quick patient directory pills when no search entered yet
         $matchingPatients = $pdo->query(
-            'SELECT p.patient_id, p.name, p.date_of_birth, p.gender, p.phone,
+            'SELECT p.patient_id, p.name, p.date_of_birth, p.gender, p.phone, p.username,
                     TIMESTAMPDIFF(YEAR, p.date_of_birth, CURDATE()) AS age,
                     COUNT(c.checkup_id) AS visit_count
              FROM patient p
              LEFT JOIN checkup c ON c.patient_id = p.patient_id
-             GROUP BY p.patient_id, p.name, p.date_of_birth, p.gender, p.phone
+             GROUP BY p.patient_id, p.name, p.date_of_birth, p.gender, p.phone, p.username
              ORDER BY p.name ASC'
         )->fetchAll();
     }
@@ -85,7 +85,7 @@ if (!$isPatientRole) {
 
 if ($selectedPatientId !== '') {
     $pStmt = $pdo->prepare(
-        'SELECT patient_id, name, date_of_birth, gender, phone,
+        'SELECT patient_id, name, date_of_birth, gender, phone, username, intake_notes,
                 TIMESTAMPDIFF(YEAR, date_of_birth, CURDATE()) AS age
          FROM patient
          WHERE patient_id = :pid
@@ -210,6 +210,9 @@ require_once __DIR__ . '/includes/header.php';
             <h2><?= e($selectedPatient['name']) ?></h2>
             <div class="patient-meta-pills">
                 <span class="meta-pill mono">ID: <?= e($selectedPatient['patient_id']) ?></span>
+                <?php if (!empty($selectedPatient['username'])): ?>
+                    <span class="meta-pill mono">Login: @<?= e($selectedPatient['username']) ?></span>
+                <?php endif; ?>
                 <span class="meta-pill">DOB: <?= e(format_date($selectedPatient['date_of_birth'])) ?> (<?= e((string) $selectedPatient['age']) ?> yrs)</span>
                 <span class="meta-pill"><?= e($selectedPatient['gender']) ?></span>
                 <span class="meta-pill">Phone: <?= e($selectedPatient['phone']) ?></span>
@@ -224,14 +227,37 @@ require_once __DIR__ . '/includes/header.php';
             <a href="history.php?patient_id=<?= urlencode($selectedPatient['patient_id']) ?>&amp;order=<?= $toggleOrder ?>" class="btn btn-outline" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.35);">
                 <?= $toggleLabel ?>
             </a>
-            <?php if (has_permission('checkups_manage')): ?>
+            <?php if ($isPatientRole): ?>
+                <a href="patient_profile.php" class="btn btn-outline" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.35);">
+                    Update Intake Notes
+                </a>
+            <?php elseif (has_permission('checkups_manage') || has_permission('checkups_book')): ?>
                 <a href="checkups.php?patient_id=<?= urlencode($selectedPatient['patient_id']) ?>" class="btn btn-outline" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.35);">
-                    + Log Checkup
+                    <?= has_permission('checkups_manage') ? '+ Log Checkup' : '+ Book Checkup' ?>
                 </a>
             <?php endif; ?>
             <button type="button" onclick="window.print()" class="btn btn-outline" style="background:#fff;color:var(--primary-dark);border:none;">
                 Print Report
             </button>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <div>
+                <h2 class="card-title">Patient-Entered Intake &amp; Contact Details</h2>
+                <p class="card-subtitle">Entered/updated by the patient or verified at front desk (visible to care team without patient password)</p>
+            </div>
+            <?php if ($isPatientRole): ?>
+                <a href="patient_profile.php" class="btn btn-outline btn-sm no-print">Edit My Intake Details</a>
+            <?php elseif (has_permission('patients_manage')): ?>
+                <a href="patients.php?edit=<?= urlencode($selectedPatient['patient_id']) ?>" class="btn btn-outline btn-sm no-print">Verify Registration</a>
+            <?php endif; ?>
+        </div>
+        <div class="card-body">
+            <?= !empty($selectedPatient['intake_notes'])
+                ? nl2br(e($selectedPatient['intake_notes']))
+                : '<span style="color:var(--text-subtle);font-style:italic;">No self-entered intake notes recorded yet.</span>' ?>
         </div>
     </div>
 
@@ -275,11 +301,11 @@ require_once __DIR__ . '/includes/header.php';
                 <div class="vitals-strip">
                     <div class="vital-box">
                         <div class="vital-label">Blood Pressure</div>
-                        <div class="vital-value mono"><?= e($visit['blood_pressure']) ?> mmHg</div>
+                        <div class="vital-value mono"><?= !empty($visit['blood_pressure']) ? e($visit['blood_pressure']) . ' mmHg' : 'Pending' ?></div>
                     </div>
                     <div class="vital-box">
                         <div class="vital-label">Weight</div>
-                        <div class="vital-value"><?= e((string) $visit['weight_kg']) ?> kg</div>
+                        <div class="vital-value"><?= $visit['weight_kg'] !== null ? e((string) $visit['weight_kg']) . ' kg' : 'Pending' ?></div>
                     </div>
                     <div class="vital-box">
                         <div class="vital-label">Lab Tests Attached</div>
@@ -292,7 +318,9 @@ require_once __DIR__ . '/includes/header.php';
                         Clinical Diagnosis &amp; Notes
                     </div>
                     <div style="background:var(--surface-muted);border:1px solid var(--border);border-radius:var(--radius-sm);padding:.75rem .9rem;">
-                        <?= nl2br(e($visit['diagnosis'])) ?>
+                        <?= !empty($visit['diagnosis'])
+                            ? nl2br(e($visit['diagnosis']))
+                            : '<span style="color:var(--text-subtle);font-style:italic;">Checkup booked — awaiting doctor vitals and clinical diagnosis.</span>' ?>
                     </div>
                 </div>
 

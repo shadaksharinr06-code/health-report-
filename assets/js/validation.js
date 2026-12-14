@@ -186,6 +186,28 @@
                 }
             }
 
+            const ptUser = patientForm.querySelector('[name="username"]');
+            const ptPass = patientForm.querySelector('[name="password"]');
+            if (ptUser && ptUser.value.trim()) {
+                if (!/^[a-z0-9._-]{3,30}$/i.test(ptUser.value.trim())) {
+                    showFieldError(ptUser, 'Username must be 3–30 characters (letters, numbers, dots, underscores, hyphens).');
+                    valid = false;
+                }
+                const isCreate = patientForm.querySelector('[name="action"]')?.value === 'create';
+                if (isCreate && ptPass && ptPass.value.length < 6) {
+                    showFieldError(ptPass, 'Password must be at least 6 characters when setting a login username.');
+                    valid = false;
+                }
+            }
+            if (ptPass && ptPass.value.length > 0 && ptPass.value.length < 6) {
+                showFieldError(ptPass, 'Password must be at least 6 characters.');
+                valid = false;
+            }
+            if (ptPass && ptPass.value.length > 0 && ptUser && !ptUser.value.trim()) {
+                showFieldError(ptUser, 'Enter a username when setting a password.');
+                valid = false;
+            }
+
             if (!valid) {
                 e.preventDefault();
                 focusFirstError(patientForm);
@@ -194,13 +216,138 @@
     }
 
     // ------------------------------------------------------------------------
-    // 3. Checkup & Vitals Form Validation
+    // 2b. Patient Self-Registration Form Validation (register.php)
+    // ------------------------------------------------------------------------
+    const registerForm = document.getElementById('patientRegisterForm');
+    if (registerForm) {
+        attachLiveClear(registerForm);
+        registerForm.addEventListener('submit', function (e) {
+            let valid = true;
+            const uname = registerForm.querySelector('[name="username"]');
+            const pass = registerForm.querySelector('[name="password"]');
+            const cpass = registerForm.querySelector('[name="confirm_password"]');
+            const name = registerForm.querySelector('[name="name"]');
+            const dob = registerForm.querySelector('[name="date_of_birth"]');
+            const gender = registerForm.querySelector('[name="gender"]');
+            const phone = registerForm.querySelector('[name="phone"]');
+
+            if (uname && !/^[a-z0-9._-]{3,30}$/i.test(uname.value.trim())) {
+                showFieldError(uname, 'Username must be 3–30 characters (letters, numbers, ., _, -).');
+                valid = false;
+            }
+            if (pass && pass.value.length < 6) {
+                showFieldError(pass, 'Password must be at least 6 characters.');
+                valid = false;
+            }
+            if (cpass && pass && cpass.value !== pass.value) {
+                showFieldError(cpass, 'Passwords do not match.');
+                valid = false;
+            }
+            if (name) {
+                const nameVal = name.value.trim();
+                if (nameVal.length < 2 || nameVal.length > 100 || !/^[A-Za-z][A-Za-z\s.'-]{1,99}$/.test(nameVal)) {
+                    showFieldError(name, 'Enter a valid full name (2–100 characters; letters and spaces only).');
+                    valid = false;
+                }
+            }
+            if (dob) {
+                const age = computeAgeFromDOB(dob.value);
+                if (age === null || age < 0 || age > 125) {
+                    showFieldError(dob, 'Please enter a valid date of birth (not in future, age 0–125).');
+                    valid = false;
+                }
+            }
+            if (gender && !['Male', 'Female', 'Other'].includes(gender.value)) {
+                showFieldError(gender, 'Please select a gender.');
+                valid = false;
+            }
+            if (phone) {
+                const digits = phone.value.replace(/[\s\-+()]/g, '');
+                if (!/^\d{10,15}$/.test(digits)) {
+                    showFieldError(phone, 'Enter a valid phone number containing 10 to 15 digits.');
+                    valid = false;
+                }
+            }
+
+            if (!valid) {
+                e.preventDefault();
+                focusFirstError(registerForm);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 2c. Patient Self-Service Intake & Profile Update (patient_profile.php)
+    // ------------------------------------------------------------------------
+    const intakeForm = document.getElementById('patientIntakeForm');
+    if (intakeForm) {
+        attachLiveClear(intakeForm);
+        intakeForm.addEventListener('submit', function (e) {
+            let valid = true;
+            const phone = intakeForm.querySelector('[name="phone"]');
+            const npass = intakeForm.querySelector('[name="new_password"]');
+            const cpass = intakeForm.querySelector('[name="confirm_password"]');
+
+            if (phone) {
+                const digits = phone.value.replace(/[\s\-+()]/g, '');
+                if (!/^\d{10,15}$/.test(digits)) {
+                    showFieldError(phone, 'Enter a valid phone number containing 10 to 15 digits.');
+                    valid = false;
+                }
+            }
+            if (npass && npass.value.length > 0) {
+                if (npass.value.length < 6) {
+                    showFieldError(npass, 'New password must be at least 6 characters.');
+                    valid = false;
+                }
+                if (cpass && cpass.value !== npass.value) {
+                    showFieldError(cpass, 'Passwords do not match.');
+                    valid = false;
+                }
+            }
+
+            if (!valid) {
+                e.preventDefault();
+                focusFirstError(intakeForm);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. Checkup & Vitals Form Validation + Live Intake Preview
     // ------------------------------------------------------------------------
     const checkupForm = document.getElementById('checkupForm');
+    const intakePreviewBox = document.getElementById('patientIntakePreviewBox');
+    const intakePreviewText = document.getElementById('patientIntakePreviewText');
+
+    function updatePatientIntakePreview() {
+        if (!checkupForm || !intakePreviewBox || !intakePreviewText) return;
+        const patientSel = checkupForm.querySelector('[name="patient_id"]');
+        if (!patientSel) return;
+        const opt = patientSel.options[patientSel.selectedIndex];
+        if (!opt || !opt.value) {
+            intakePreviewBox.style.display = 'none';
+            return;
+        }
+        const intake = opt.getAttribute('data-intake') || '';
+        const phone = opt.getAttribute('data-phone') || '';
+        intakePreviewBox.style.display = 'block';
+        intakePreviewText.textContent = intake
+            ? `${intake} (Phone: ${phone})`
+            : `No self-entered intake notes on file yet. (Phone: ${phone})`;
+    }
+
     if (checkupForm) {
+        const patientSelForPreview = checkupForm.querySelector('[name="patient_id"]');
+        if (patientSelForPreview) {
+            patientSelForPreview.addEventListener('change', updatePatientIntakePreview);
+            updatePatientIntakePreview();
+        }
+
         attachLiveClear(checkupForm);
         checkupForm.addEventListener('submit', function (e) {
             let valid = true;
+            const isBookOnly = checkupForm.getAttribute('data-mode') === 'book';
 
             const patientSel = checkupForm.querySelector('[name="patient_id"]');
             const doctorSel = checkupForm.querySelector('[name="doctor_id"]');
@@ -224,13 +371,13 @@
                 if (!checkupDate.value) {
                     showFieldError(checkupDate, 'Checkup date is required.');
                     valid = false;
-                } else if (checkupDate.value > todayISO()) {
+                } else if (!isBookOnly && checkupDate.value > todayISO()) {
                     showFieldError(checkupDate, 'Checkup date cannot be in the future.');
                     valid = false;
                 }
             }
 
-            if (bpInput) {
+            if (!isBookOnly && bpInput) {
                 const bpVal = bpInput.value.trim();
                 const match = bpVal.match(/^(\d{2,3})\s*\/\s*(\d{2,3})$/);
                 if (!match) {

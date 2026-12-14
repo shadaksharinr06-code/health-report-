@@ -1,7 +1,8 @@
 <?php
 /**
  * Patient Registration & Directory
- * Age is dynamically calculated from date_of_birth (never stored redundantly).
+ * Supports staff-assisted registration (with optional patient login credentials),
+ * intake details visibility for Doctors/Receptionists, and dynamic age calculation.
  */
 
 declare(strict_types=1);
@@ -13,30 +14,14 @@ require_permission('patients_view');
 
 $pdo = get_db();
 $canManage = has_permission('patients_manage');
+$canBookOrLog = has_permission('checkups_manage') || has_permission('checkups_book');
 
 $pageTitle = $canManage ? 'Patients & Registration' : 'Patient Directory';
-$pageSubtitle = 'Manage patient profiles with live & SQL-computed age from date of birth';
+$pageSubtitle = 'Registered patients, dynamic age, patient-entered intake notes, and quick checkup selection';
 
 $errors = [];
 $editPatient = null;
 
-// Suggest next Patient ID (e.g., PAT-1007)
-function suggest_next_patient_id(PDO $pdo): string
-{
-    $stmt = $pdo->query("SELECT patient_id FROM patient WHERE patient_id LIKE 'PAT-%'");
-    $maxNum = 1000;
-    while ($row = $stmt->fetch()) {
-        if (preg_match('/^PAT-(\d+)$/', $row['patient_id'], $m)) {
-            $num = (int) $m[1];
-            if ($num > $maxNum) {
-                $maxNum = $num;
-            }
-        }
-    }
-    return 'PAT-' . ($maxNum + 1);
-}
-
-// Handle POST actions (Register, Update, Delete)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!$canManage) {
         http_response_code(403);
@@ -70,6 +55,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $dob = trim($_POST['date_of_birth'] ?? '');
     $gender = trim($_POST['gender'] ?? '');
     $phone = trim($_POST['phone'] ?? '');
+    $username = strtolower(trim($_POST['username'] ?? ''));
+    $password = $_POST['password'] ?? '';
+    $intakeNotes = trim($_POST['intake_notes'] ?? '');
 
     if ($action === 'create') {
         if (!preg_match('/^[A-Za-z0-9\-]{3,20}$/', $patientId)) {
@@ -91,70 +79,109 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Phone number must contain 10 to 15 digits.';
     }
 
+    if ($username !== '') {
+        if (!preg_match('/^[a-z0-9._-]{3,30}$/', $username)) {
+            $errors[] = 'Patient username must be 3–30 characters (letters, numbers, dots, underscores, or hyphens).';
+        } elseif (is_username_taken($pdo, $username, $action === 'update' ? $patientId : null)) {
+            $errors[] = 'Username "' . $username . '" is already taken.';
+        }
+    }
+
+    if ($action === 'create' && $username !== '' && strlen($password) < 6) {
+        $errors[] = 'Please set a password (at least 6 characters) when assigning a patient login username.';
+    }
+    if ($password !== '' && strlen($password) < 6) {
+        $errors[] = 'Password must be at least 6 characters long.';
+    }
+    if ($password !== '' && $username === '') {
+        $errors[] = 'Please enter a patient username if you are setting a login password.';
+    }
+
     if (empty($errors)) {
-        // Check duplicate phone number across other patients
-        $phoneCheckSql = $action === 'create'
-            ? 'SELECT patient_id, phone FROM patient'
-            : 'SELECT patient_id, phone FROM patient WHERE patient_id <> :pid';
-        $phoneStmt = $pdo->prepare($phoneCheckSql);
-        $phoneStmt->execute($action === 'create' ? [] : ['pid' => $patientId]);
-        while ($row = $phoneStmt->fetch()) {
-            $existingDigits = (string) preg_replace('/[\s\-+()]/', '', $row['phone']);
-            if ($existingDigits !== '' && $existingDigits === $digitsOnly) {
-                $errors[] = 'Phone number "' . $phone . '" is already registered to patient ' . $row['patient_id'] . '.';
-                break;
-            }
+        $dupPhonePid = find_duplicate_phone_patient($pdo, $digitsOnly, $action === 'update' ? $patientId : null);
+        if ($dupPhonePid !== null) {
+            $errors[] = 'Phone number "' . $phone . '" is already registered to patient ' . $dupPhonePid . '.';
         }
     }
 
     if (empty($errors)) {
+        $usernameParam = $username !== '' ? $username : null;
+        $intakeParam = $intakeNotes !== '' ? $intakeNotes : null;
+
         if ($action === 'create') {
             $dupStmt = $pdo->prepare('SELECT COUNT(*) FROM patient WHERE patient_id = :pid');
             $dupStmt->execute(['pid' => $patientId]);
             if ((int) $dupStmt->fetchColumn() > 0) {
                 $errors[] = 'Patient ID "' . $patientId . '" already exists. Please use a unique Patient ID.';
             } else {
+                $hashParam = $password !== '' ? password_hash($password, PASSWORD_BCRYPT) : null;
                 try {
                     $ins = $pdo->prepare(
-                        'INSERT INTO patient (patient_id, name, date_of_birth, gender, phone)
-                         VALUES (:pid, :name, :dob, :gender, :phone)'
+                        'INSERT INTO patient (patient_id, name, date_of_birth, gender, phone, username, password_hash, intake_notes)
+                         VALUES (:pid, :name, :dob, :gender, :phone, :username, :hash, :intake)'
                     );
                     $ins->execute([
-                        'pid'    => $patientId,
-                        'name'   => $name,
-                        'dob'    => $dob,
-                        'gender' => $gender,
-                        'phone'  => $phone,
+                        'pid'      => $patientId,
+                        'name'     => $name,
+                        'dob'      => $dob,
+                        'gender'   => $gender,
+                        'phone'    => $phone,
+                        'username' => $usernameParam,
+                        'hash'     => $hashParam,
+                        'intake'   => $intakeParam,
                     ]);
                     $_SESSION['registered_patient'] = [
                         'patient_id' => $patientId,
                         'name'       => $name,
                         'age'        => $calcAge,
+                        'username'   => $usernameParam,
                     ];
                     header('Location: patients.php');
                     exit;
                 } catch (PDOException $ex) {
                     if ($ex->getCode() === '23000') {
-                        $errors[] = 'Duplicate Patient ID or phone conflict detected. Please verify the details and try again.';
+                        $errors[] = 'Duplicate Patient ID, username, or phone conflict detected.';
                     } else {
                         throw $ex;
                     }
                 }
             }
         } elseif ($action === 'update') {
-            $upd = $pdo->prepare(
-                'UPDATE patient
-                 SET name = :name, date_of_birth = :dob, gender = :gender, phone = :phone
-                 WHERE patient_id = :pid'
-            );
-            $upd->execute([
-                'name'   => $name,
-                'dob'    => $dob,
-                'gender' => $gender,
-                'phone'  => $phone,
-                'pid'    => $patientId,
-            ]);
-            set_flash('success', 'Updated patient "' . $name . '" (' . $patientId . ').');
+            if ($password !== '') {
+                $upd = $pdo->prepare(
+                    'UPDATE patient
+                     SET name = :name, date_of_birth = :dob, gender = :gender, phone = :phone,
+                         username = :username, password_hash = :hash, intake_notes = :intake
+                     WHERE patient_id = :pid'
+                );
+                $upd->execute([
+                    'name'     => $name,
+                    'dob'      => $dob,
+                    'gender'   => $gender,
+                    'phone'    => $phone,
+                    'username' => $usernameParam,
+                    'hash'     => password_hash($password, PASSWORD_BCRYPT),
+                    'intake'   => $intakeParam,
+                    'pid'      => $patientId,
+                ]);
+            } else {
+                $upd = $pdo->prepare(
+                    'UPDATE patient
+                     SET name = :name, date_of_birth = :dob, gender = :gender, phone = :phone,
+                         username = :username, intake_notes = :intake
+                     WHERE patient_id = :pid'
+                );
+                $upd->execute([
+                    'name'     => $name,
+                    'dob'      => $dob,
+                    'gender'   => $gender,
+                    'phone'    => $phone,
+                    'username' => $usernameParam,
+                    'intake'   => $intakeParam,
+                    'pid'      => $patientId,
+                ]);
+            }
+            set_flash('success', 'Verified & updated patient "' . $name . '" (' . $patientId . ').');
             header('Location: patients.php');
             exit;
         }
@@ -167,30 +194,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'date_of_birth' => $dob,
             'gender'        => $gender,
             'phone'         => $phone,
+            'username'      => $username,
+            'intake_notes'  => $intakeNotes,
         ];
     }
 }
 
 if ($canManage && $editPatient === null && isset($_GET['edit'])) {
     $editId = trim($_GET['edit']);
-    $stmt = $pdo->prepare('SELECT patient_id, name, date_of_birth, gender, phone FROM patient WHERE patient_id = :pid LIMIT 1');
+    $stmt = $pdo->prepare(
+        'SELECT patient_id, name, date_of_birth, gender, phone, username, intake_notes
+         FROM patient WHERE patient_id = :pid LIMIT 1'
+    );
     $stmt->execute(['pid' => $editId]);
     $editPatient = $stmt->fetch() ?: null;
 }
 
 $filterQuery = trim($_GET['q'] ?? '');
-$sql = 'SELECT p.patient_id, p.name, p.date_of_birth, p.gender, p.phone,
+$sql = 'SELECT p.patient_id, p.name, p.date_of_birth, p.gender, p.phone, p.username, p.intake_notes,
                TIMESTAMPDIFF(YEAR, p.date_of_birth, CURDATE()) AS age,
                COUNT(c.checkup_id) AS visit_count
         FROM patient p
         LEFT JOIN checkup c ON c.patient_id = p.patient_id';
 $params = [];
 if ($filterQuery !== '') {
-    $sql .= ' WHERE p.patient_id LIKE :q1 OR p.name LIKE :q2 OR p.phone LIKE :q3';
+    $sql .= ' WHERE p.patient_id LIKE :q1 OR p.name LIKE :q2 OR p.phone LIKE :q3 OR p.username LIKE :q4';
     $like = '%' . $filterQuery . '%';
-    $params = ['q1' => $like, 'q2' => $like, 'q3' => $like];
+    $params = ['q1' => $like, 'q2' => $like, 'q3' => $like, 'q4' => $like];
 }
-$sql .= ' GROUP BY p.patient_id, p.name, p.date_of_birth, p.gender, p.phone
+$sql .= ' GROUP BY p.patient_id, p.name, p.date_of_birth, p.gender, p.phone, p.username, p.intake_notes
           ORDER BY p.patient_id DESC';
 
 $stmt = $pdo->prepare($sql);
@@ -203,6 +235,8 @@ $formValues = $editPatient ?? [
     'date_of_birth' => $_POST['date_of_birth'] ?? '',
     'gender'        => $_POST['gender'] ?? '',
     'phone'         => $_POST['phone'] ?? '',
+    'username'      => $_POST['username'] ?? '',
+    'intake_notes'  => $_POST['intake_notes'] ?? '',
 ];
 
 $registeredPatientBanner = $_SESSION['registered_patient'] ?? null;
@@ -217,13 +251,13 @@ require_once __DIR__ . '/includes/header.php';
             <strong>Patient Registered:</strong>
             <?= e($registeredPatientBanner['name']) ?>
             (<span class="mono"><?= e($registeredPatientBanner['patient_id']) ?></span>,
-            Age <?= e((string) $registeredPatientBanner['age']) ?> yrs) has been saved.
+            Age <?= e((string) $registeredPatientBanner['age']) ?> yrs<?= !empty($registeredPatientBanner['username']) ? ', Login: ' . e($registeredPatientBanner['username']) : '' ?>) has been saved.
         </div>
         <div class="actions-row" style="gap:.45rem;">
             <a href="history.php?patient_id=<?= urlencode($registeredPatientBanner['patient_id']) ?>" class="btn btn-outline btn-sm" style="background:#fff;">
                 View Patient Profile
             </a>
-            <?php if (has_permission('checkups_manage')): ?>
+            <?php if ($canBookOrLog): ?>
                 <a href="checkups.php?patient_id=<?= urlencode($registeredPatientBanner['patient_id']) ?>" class="btn btn-primary btn-sm">
                     Book Checkup Now
                 </a>
@@ -250,8 +284,8 @@ require_once __DIR__ . '/includes/header.php';
         <section class="card">
             <div class="card-header">
                 <div>
-                    <h2 class="card-title"><?= $editPatient ? 'Edit Patient Record' : 'Register New Patient' ?></h2>
-                    <p class="card-subtitle">Unique ID + dynamic age computed from DOB</p>
+                    <h2 class="card-title"><?= $editPatient ? 'Verify / Edit Patient Record' : 'Register New Patient' ?></h2>
+                    <p class="card-subtitle">Unique ID, dynamic age &amp; optional patient login credentials</p>
                 </div>
                 <?php if ($editPatient): ?>
                     <a href="patients.php" class="btn btn-outline btn-sm">Cancel Edit</a>
@@ -309,32 +343,73 @@ require_once __DIR__ . '/includes/header.php';
                         <span class="field-hint">Age is derived dynamically from DOB (not stored in DB).</span>
                     </div>
 
-                    <div class="form-group">
-                        <label class="form-label" for="gender">Gender <span class="required-star">*</span></label>
-                        <select class="form-control" id="gender" name="gender" required>
-                            <option value="">-- Select Gender --</option>
-                            <?php foreach (['Male', 'Female', 'Other'] as $g): ?>
-                                <option value="<?= e($g) ?>" <?= $formValues['gender'] === $g ? 'selected' : '' ?>><?= e($g) ?></option>
-                            <?php endforeach; ?>
-                        </select>
+                    <div class="form-grid">
+                        <div class="form-group">
+                            <label class="form-label" for="gender">Gender <span class="required-star">*</span></label>
+                            <select class="form-control" id="gender" name="gender" required>
+                                <option value="">-- Select Gender --</option>
+                                <?php foreach (['Male', 'Female', 'Other'] as $g): ?>
+                                    <option value="<?= e($g) ?>" <?= $formValues['gender'] === $g ? 'selected' : '' ?>><?= e($g) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="form-label" for="phone">Phone Number <span class="required-star">*</span></label>
+                            <input
+                                type="tel"
+                                class="form-control"
+                                id="phone"
+                                name="phone"
+                                value="<?= e($formValues['phone']) ?>"
+                                placeholder="e.g., 9845011223"
+                                required
+                            >
+                        </div>
                     </div>
 
-                    <div class="form-group">
-                        <label class="form-label" for="phone">Phone Number <span class="required-star">*</span></label>
-                        <input
-                            type="tel"
-                            class="form-control"
-                            id="phone"
-                            name="phone"
-                            value="<?= e($formValues['phone']) ?>"
-                            placeholder="e.g., 9845011223"
-                            required
-                        >
-                        <span class="field-hint">10–15 digits (spaces or hyphens allowed).</span>
+                    <div style="border-top:1px solid var(--border);margin:.75rem 0 1rem;padding-top:.85rem;">
+                        <div style="font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--text-subtle);margin-bottom:.6rem;">
+                            Patient Portal Login (Optional)
+                        </div>
+                        <div class="form-grid">
+                            <div class="form-group">
+                                <label class="form-label" for="pt_username">Login Username</label>
+                                <input
+                                    type="text"
+                                    class="form-control mono"
+                                    id="pt_username"
+                                    name="username"
+                                    value="<?= e((string) ($formValues['username'] ?? '')) ?>"
+                                    placeholder="e.g., kavita.k"
+                                >
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label" for="pt_password"><?= $editPatient ? 'Reset Password' : 'Password' ?></label>
+                                <input
+                                    type="password"
+                                    class="form-control"
+                                    id="pt_password"
+                                    name="password"
+                                    placeholder="<?= $editPatient ? 'Blank = keep current' : 'Min 6 chars' ?>"
+                                    autocomplete="new-password"
+                                >
+                            </div>
+                        </div>
+                        <div class="form-group" style="margin-bottom:0;">
+                            <label class="form-label" for="pt_intake_notes">Intake Notes / Symptoms</label>
+                            <textarea
+                                class="form-control"
+                                id="pt_intake_notes"
+                                name="intake_notes"
+                                placeholder="Self-entered or front-desk intake notes..."
+                                style="min-height:68px;"
+                            ><?= e((string) ($formValues['intake_notes'] ?? '')) ?></textarea>
+                        </div>
                     </div>
 
                     <button type="submit" class="btn btn-primary btn-block">
-                        <?= $editPatient ? 'Save Patient Changes' : 'Register Patient' ?>
+                        <?= $editPatient ? 'Save &amp; Verify Patient Changes' : 'Register Patient' ?>
                     </button>
                 </form>
             </div>
@@ -345,7 +420,7 @@ require_once __DIR__ . '/includes/header.php';
         <div class="card-header">
             <div>
                 <h2 class="card-title">Registered Patients (<?= count($patients) ?>)</h2>
-                <p class="card-subtitle">Age computed live in MySQL via <code>TIMESTAMPDIFF</code></p>
+                <p class="card-subtitle">Live MySQL age, login username &amp; patient-entered intake notes</p>
             </div>
             <form method="get" action="patients.php" class="actions-row" style="gap:.4rem;">
                 <input
@@ -372,10 +447,10 @@ require_once __DIR__ . '/includes/header.php';
                         <thead>
                         <tr>
                             <th>Patient ID</th>
-                            <th>Name</th>
+                            <th>Name &amp; Login</th>
                             <th>DOB &amp; Age</th>
-                            <th>Gender</th>
-                            <th>Phone</th>
+                            <th>Gender &amp; Phone</th>
+                            <th>Patient-Entered Intake</th>
                             <th>Visits</th>
                             <th>Actions</th>
                         </tr>
@@ -384,22 +459,34 @@ require_once __DIR__ . '/includes/header.php';
                         <?php foreach ($patients as $p): ?>
                             <tr
                                 data-patient-row="1"
-                                data-search="<?= e(strtolower($p['patient_id'] . ' ' . $p['name'] . ' ' . $p['phone'])) ?>"
+                                data-search="<?= e(strtolower($p['patient_id'] . ' ' . $p['name'] . ' ' . $p['phone'] . ' ' . ($p['username'] ?? ''))) ?>"
                             >
                                 <td class="mono"><strong><?= e($p['patient_id']) ?></strong></td>
-                                <td><strong><?= e($p['name']) ?></strong></td>
+                                <td>
+                                    <strong><?= e($p['name']) ?></strong>
+                                    <?php if (!empty($p['username'])): ?>
+                                        <div class="mono" style="font-size:.75rem;color:var(--text-subtle);">@<?= e($p['username']) ?></div>
+                                    <?php endif; ?>
+                                </td>
                                 <td>
                                     <span><?= e(format_date($p['date_of_birth'])) ?></span><br>
                                     <span class="badge badge-neutral"><?= e((string) $p['age']) ?> yrs</span>
                                 </td>
-                                <td><?= e($p['gender']) ?></td>
-                                <td class="mono"><?= e($p['phone']) ?></td>
+                                <td>
+                                    <span><?= e($p['gender']) ?></span><br>
+                                    <span class="mono" style="font-size:.82rem;"><?= e($p['phone']) ?></span>
+                                </td>
+                                <td style="max-width:240px;font-size:.82rem;color:var(--text-muted);">
+                                    <?= !empty($p['intake_notes']) ? e($p['intake_notes']) : '<span style="color:var(--text-subtle);font-style:italic;">None entered</span>' ?>
+                                </td>
                                 <td><?= e((string) $p['visit_count']) ?></td>
                                 <td>
                                     <div class="actions-row" style="gap:.35rem;">
                                         <a href="history.php?patient_id=<?= urlencode($p['patient_id']) ?>" class="btn btn-outline btn-sm">Profile</a>
-                                        <?php if (has_permission('checkups_manage')): ?>
-                                            <a href="checkups.php?patient_id=<?= urlencode($p['patient_id']) ?>" class="btn btn-primary btn-sm">Checkup</a>
+                                        <?php if ($canBookOrLog): ?>
+                                            <a href="checkups.php?patient_id=<?= urlencode($p['patient_id']) ?>" class="btn btn-primary btn-sm">
+                                                <?= has_permission('checkups_manage') ? 'Checkup' : 'Book Checkup' ?>
+                                            </a>
                                         <?php endif; ?>
                                         <?php if ($canManage): ?>
                                             <a href="patients.php?edit=<?= urlencode($p['patient_id']) ?>" class="btn btn-outline btn-sm">Edit</a>

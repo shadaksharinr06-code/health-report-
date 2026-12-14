@@ -1,6 +1,6 @@
 <?php
 /**
- * Role-Based Login & Demo Switcher
+ * Role-Based Login, Patient Auth & Demo Switcher
  * Health Checkup Record Management System (SEPM AAT-2 | USN: 1MJ24CD044)
  */
 
@@ -29,32 +29,66 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Please enter both username and password.';
     } else {
         $pdo = get_db();
-        $stmt = $pdo->prepare(
-            'SELECT user_id, username, password_hash, full_name, role, linked_doctor_id, linked_patient_id
-             FROM users
-             WHERE username = :username
-             LIMIT 1'
-        );
-        $stmt->execute(['username' => $usernameInput]);
-        $user = $stmt->fetch();
+        $authenticatedUser = null;
 
-        if (!$user || !password_verify($passwordInput, $user['password_hash'])) {
-            $error = 'Invalid username or password.';
-        } elseif ($roleHintInput !== '' && $user['role'] !== $roleHintInput) {
-            $error = 'Selected role (' . $roleHintInput . ') does not match this account (' . $user['role'] . ').';
-        } else {
+        // 1. Check staff accounts (`users` table) unless explicitly logging in as Patient
+        if ($roleHintInput !== 'Patient') {
+            $stmt = $pdo->prepare(
+                'SELECT user_id, username, password_hash, full_name, role, linked_doctor_id
+                 FROM users
+                 WHERE username = :username
+                 LIMIT 1'
+            );
+            $stmt->execute(['username' => $usernameInput]);
+            $staff = $stmt->fetch();
+            if ($staff && password_verify($passwordInput, $staff['password_hash'])) {
+                if ($roleHintInput !== '' && $staff['role'] !== $roleHintInput) {
+                    $error = 'Selected role (' . $roleHintInput . ') does not match this account (' . $staff['role'] . ').';
+                } else {
+                    $authenticatedUser = [
+                        'user_id'           => (int) $staff['user_id'],
+                        'username'          => $staff['username'],
+                        'full_name'         => $staff['full_name'],
+                        'role'              => $staff['role'],
+                        'linked_doctor_id'  => $staff['linked_doctor_id'],
+                        'linked_patient_id' => null,
+                    ];
+                }
+            }
+        }
+
+        // 2. Check individual patient accounts (`patient` table)
+        if ($authenticatedUser === null && $error === '' && ($roleHintInput === '' || $roleHintInput === 'Patient')) {
+            $pStmt = $pdo->prepare(
+                'SELECT patient_id, name, username, password_hash
+                 FROM patient
+                 WHERE username = :username AND password_hash IS NOT NULL
+                 LIMIT 1'
+            );
+            $pStmt->execute(['username' => $usernameInput]);
+            $pt = $pStmt->fetch();
+            if ($pt && password_verify($passwordInput, $pt['password_hash'])) {
+                $authenticatedUser = [
+                    'user_id'           => 0,
+                    'username'          => $pt['username'],
+                    'full_name'         => $pt['name'],
+                    'role'              => 'Patient',
+                    'linked_doctor_id'  => null,
+                    'linked_patient_id' => $pt['patient_id'],
+                ];
+            }
+        }
+
+        if ($authenticatedUser !== null) {
             session_regenerate_id(true);
-            $_SESSION['user'] = [
-                'user_id'           => (int) $user['user_id'],
-                'username'          => $user['username'],
-                'full_name'         => $user['full_name'],
-                'role'              => $user['role'],
-                'linked_doctor_id'  => $user['linked_doctor_id'],
-                'linked_patient_id' => $user['linked_patient_id'],
-            ];
-            set_flash('success', 'Signed in as ' . $user['full_name'] . ' (' . $user['role'] . ').');
+            $_SESSION['user'] = $authenticatedUser;
+            set_flash('success', 'Signed in as ' . $authenticatedUser['full_name'] . ' (' . $authenticatedUser['role'] . ').');
             header('Location: dashboard.php');
             exit;
+        }
+
+        if ($error === '') {
+            $error = 'Invalid username or password.';
         }
     }
 }
@@ -70,13 +104,13 @@ $demoAccounts = [
         'role'     => 'Receptionist',
         'username' => 'reception',
         'password' => 'password',
-        'desc'     => 'Register & update patients, view follow-ups & history',
+        'desc'     => 'Register/verify patients, view intake notes & book checkups',
     ],
     [
         'role'     => 'Doctor',
         'username' => 'doctor',
         'password' => 'password',
-        'desc'     => 'Record checkups, vitals, diagnosis & next visit dates',
+        'desc'     => 'Review patient intake notes, record vitals, diagnosis & follow-ups',
     ],
     [
         'role'     => 'Lab Technician',
@@ -88,7 +122,7 @@ $demoAccounts = [
         'role'     => 'Patient',
         'username' => 'patient',
         'password' => 'password',
-        'desc'     => 'View personal checkup history, vitals & lab reports (Aarav Sharma)',
+        'desc'     => 'Update own phone/intake notes & view history (Aarav Sharma · PAT-1001)',
     ],
 ];
 ?>
@@ -117,7 +151,7 @@ $demoAccounts = [
             </div>
 
             <p style="font-size:.93rem;opacity:.92;margin:0 0 1rem;">
-                Normalized MySQL clinical records with role-based access control, dynamic age calculation, vitals &amp; lab tracking, and printable visit histories.
+                Normalized MySQL clinical records with individual patient accounts, self-entered intake details, dynamic age calculation, vitals &amp; lab tracking, and printable visit histories.
             </p>
 
             <div style="font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;opacity:.8;">
@@ -151,10 +185,15 @@ $demoAccounts = [
     </section>
 
     <section class="auth-card">
-        <h1 style="margin:0 0 .25rem;font-size:1.5rem;">Sign In</h1>
-        <p style="margin:0 0 1.25rem;color:var(--text-subtle);font-size:.9rem;">
-            Use your role credentials below or click any demo role card on the left.
-        </p>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;flex-wrap:wrap;margin-bottom:1rem;">
+            <div>
+                <h1 style="margin:0 0 .25rem;font-size:1.5rem;">Sign In</h1>
+                <p style="margin:0;color:var(--text-subtle);font-size:.9rem;">
+                    Staff or registered patient login, or quick demo role.
+                </p>
+            </div>
+            <a href="register.php" class="btn btn-secondary btn-sm">New Patient? Register</a>
+        </div>
 
         <?php if ($flash): ?>
             <div class="alert alert-<?= e($flash['type']) ?>" role="alert">
@@ -189,7 +228,7 @@ $demoAccounts = [
                     id="username"
                     name="username"
                     value="<?= e($usernameInput ?: 'admin') ?>"
-                    placeholder="e.g., admin, reception, doctor, labtech, patient"
+                    placeholder="e.g., admin, reception, doctor, labtech, patient, priya"
                     autocomplete="username"
                     required
                 >
@@ -215,7 +254,12 @@ $demoAccounts = [
             </button>
         </form>
 
-        <div style="margin-top:1.4rem;padding-top:1rem;border-top:1px solid var(--border);">
+        <div style="margin-top:1.15rem;padding:.85rem;background:var(--surface-muted);border:1px solid var(--border);border-radius:var(--radius-sm);display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;">
+            <span style="font-size:.86rem;color:var(--text-muted);">Are you a new patient? Create your own login &amp; password.</span>
+            <a href="register.php" class="btn btn-outline btn-sm">Register New Patient</a>
+        </div>
+
+        <div style="margin-top:1.15rem;padding-top:1rem;border-top:1px solid var(--border);">
             <div style="font-size:.78rem;font-weight:700;color:var(--text-subtle);text-transform:uppercase;letter-spacing:.05em;margin-bottom:.5rem;">
                 Demo Credentials Reference (Password: <code>password</code>)
             </div>
@@ -236,6 +280,11 @@ $demoAccounts = [
                             <td class="mono"><?= e($acc['password']) ?></td>
                         </tr>
                     <?php endforeach; ?>
+                    <tr>
+                        <td><span class="badge badge-patient">Patient #2</span></td>
+                        <td class="mono">priya</td>
+                        <td class="mono">password</td>
+                    </tr>
                     </tbody>
                 </table>
             </div>

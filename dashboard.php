@@ -21,7 +21,7 @@ if ($role === 'Patient') {
     $patientId = $user['linked_patient_id'] ?? '';
 
     $patientStmt = $pdo->prepare(
-        'SELECT patient_id, name, date_of_birth, gender, phone,
+        'SELECT patient_id, name, date_of_birth, gender, phone, username, intake_notes,
                 TIMESTAMPDIFF(YEAR, date_of_birth, CURDATE()) AS age
          FROM patient WHERE patient_id = :pid LIMIT 1'
     );
@@ -99,11 +99,31 @@ require_once __DIR__ . '/includes/header.php';
                     <span class="meta-pill">Phone: <?= e($patientProfile['phone']) ?></span>
                 </div>
             </div>
-            <a href="history.php" class="btn btn-outline" style="background:#fff;color:var(--primary-dark);border:none;">
-                View Full Checkup History &amp; Print Report
-            </a>
+            <div class="actions-row">
+                <a href="patient_profile.php" class="btn btn-outline" style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.35);">
+                    Update Phone &amp; Intake
+                </a>
+                <a href="history.php" class="btn btn-outline" style="background:#fff;color:var(--primary-dark);border:none;">
+                    View Checkup History &amp; Print
+                </a>
+            </div>
         </div>
     <?php endif; ?>
+
+    <div class="card">
+        <div class="card-header">
+            <div>
+                <h2 class="card-title">My Intake Notes (Shared with Doctor &amp; Receptionist)</h2>
+                <p class="card-subtitle">Keep your contact phone and symptoms/allergies up to date before your visit</p>
+            </div>
+            <a href="patient_profile.php" class="btn btn-primary btn-sm">Edit Profile &amp; Intake</a>
+        </div>
+        <div class="card-body">
+            <?= !empty($patientProfile['intake_notes'])
+                ? nl2br(e($patientProfile['intake_notes']))
+                : '<span style="color:var(--text-subtle);font-style:italic;">No intake notes added yet. Click "Edit Profile &amp; Intake" to enter your symptoms or notes.</span>' ?>
+        </div>
+    </div>
 
     <div class="stats-grid">
         <div class="stat-card">
@@ -167,9 +187,9 @@ require_once __DIR__ . '/includes/header.php';
                                 <td class="mono">#<?= e((string) $v['checkup_id']) ?></td>
                                 <td><?= e(format_date($v['checkup_date'])) ?></td>
                                 <td><?= e($v['doctor_name']) ?><br><small style="color:var(--text-subtle);"><?= e($v['specialization']) ?></small></td>
-                                <td class="mono"><?= e($v['blood_pressure']) ?></td>
-                                <td><?= e((string) $v['weight_kg']) ?> kg</td>
-                                <td><?= e($v['diagnosis']) ?></td>
+                                <td class="mono"><?= !empty($v['blood_pressure']) ? e($v['blood_pressure']) : 'Pending' ?></td>
+                                <td><?= $v['weight_kg'] !== null ? e((string) $v['weight_kg']) . ' kg' : 'Pending' ?></td>
+                                <td><?= !empty($v['diagnosis']) ? e($v['diagnosis']) : '<span class="badge badge-upcoming">Booked / Pending</span>' ?></td>
                                 <td><?= e(format_date($v['next_visit_date'])) ?></td>
                             </tr>
                         <?php endforeach; ?>
@@ -244,6 +264,8 @@ require_once __DIR__ . '/includes/header.php';
 
                 <?php if (has_permission('checkups_manage')): ?>
                     <a href="checkups.php" class="btn btn-secondary">+ Log Checkup &amp; Vitals</a>
+                <?php elseif (has_permission('checkups_book')): ?>
+                    <a href="checkups.php" class="btn btn-secondary">+ Book Patient Checkup</a>
                 <?php elseif (has_permission('checkups_view')): ?>
                     <a href="checkups.php" class="btn btn-outline">View Checkup Records</a>
                 <?php endif; ?>
@@ -349,8 +371,12 @@ require_once __DIR__ . '/includes/header.php';
                                         <div class="mono" style="font-size:.76rem;color:var(--text-subtle);"><?= e($c['patient_id']) ?></div>
                                     </td>
                                     <td>
-                                        <span class="mono"><?= e($c['blood_pressure']) ?></span> mmHg<br>
-                                        <small style="color:var(--text-subtle);"><?= e((string) $c['weight_kg']) ?> kg</small>
+                                        <?php if (!empty($c['blood_pressure'])): ?>
+                                            <span class="mono"><?= e($c['blood_pressure']) ?></span> mmHg<br>
+                                            <small style="color:var(--text-subtle);"><?= e((string) $c['weight_kg']) ?> kg</small>
+                                        <?php else: ?>
+                                            <span class="badge badge-upcoming">Awaiting Vitals</span>
+                                        <?php endif; ?>
                                     </td>
                                     <td><?= e($c['doctor_name']) ?></td>
                                 </tr>

@@ -32,6 +32,7 @@ const ROLE_PERMISSIONS = [
         'patients_manage',
         'doctors_view',
         'checkups_view',
+        'checkups_book',
         'history_view_all',
     ],
     'Doctor' => [
@@ -53,6 +54,7 @@ const ROLE_PERMISSIONS = [
     ],
     'Patient' => [
         'dashboard',
+        'patient_portal',
         'history_view_own',
     ],
 ];
@@ -174,6 +176,65 @@ function format_date(?string $dateStr): string
     } catch (Throwable $e) {
         return e($dateStr);
     }
+}
+
+/**
+ * Suggests the next sequential Patient ID (e.g., PAT-1007).
+ */
+function suggest_next_patient_id(PDO $pdo): string
+{
+    $stmt = $pdo->query("SELECT patient_id FROM patient WHERE patient_id LIKE 'PAT-%'");
+    $maxNum = 1000;
+    while ($row = $stmt->fetch()) {
+        if (preg_match('/^PAT-(\d+)$/', $row['patient_id'], $m)) {
+            $num = (int) $m[1];
+            if ($num > $maxNum) {
+                $maxNum = $num;
+            }
+        }
+    }
+    return 'PAT-' . ($maxNum + 1);
+}
+
+/**
+ * Checks if a normalized phone number already exists on another patient row.
+ */
+function find_duplicate_phone_patient(PDO $pdo, string $digitsOnly, ?string $excludePatientId = null): ?string
+{
+    if ($excludePatientId !== null) {
+        $stmt = $pdo->prepare('SELECT patient_id, phone FROM patient WHERE patient_id <> :pid');
+        $stmt->execute(['pid' => $excludePatientId]);
+    } else {
+        $stmt = $pdo->query('SELECT patient_id, phone FROM patient');
+    }
+    while ($row = $stmt->fetch()) {
+        $existingDigits = (string) preg_replace('/[\s\-+()]/', '', $row['phone']);
+        if ($existingDigits !== '' && $existingDigits === $digitsOnly) {
+            return $row['patient_id'];
+        }
+    }
+    return null;
+}
+
+/**
+ * Checks whether a username is already used by either a staff user or a patient.
+ */
+function is_username_taken(PDO $pdo, string $username, ?string $excludePatientId = null): bool
+{
+    $uStmt = $pdo->prepare('SELECT COUNT(*) FROM users WHERE username = :u');
+    $uStmt->execute(['u' => $username]);
+    if ((int) $uStmt->fetchColumn() > 0) {
+        return true;
+    }
+
+    if ($excludePatientId !== null) {
+        $pStmt = $pdo->prepare('SELECT COUNT(*) FROM patient WHERE username = :u AND patient_id <> :pid');
+        $pStmt->execute(['u' => $username, 'pid' => $excludePatientId]);
+    } else {
+        $pStmt = $pdo->prepare('SELECT COUNT(*) FROM patient WHERE username = :u');
+        $pStmt->execute(['u' => $username]);
+    }
+    return (int) $pStmt->fetchColumn() > 0;
 }
 
 /**

@@ -30,8 +30,10 @@ CREATE TABLE doctor (
 
 -- ----------------------------------------------------------------------------
 -- 2. Patient Table
---    Note: Age is NEVER stored redundantly; it is computed dynamically from
---    date_of_birth using TIMESTAMPDIFF(YEAR, date_of_birth, CURDATE()).
+--    - Age is NEVER stored redundantly; it is computed dynamically from
+--      date_of_birth using TIMESTAMPDIFF(YEAR, date_of_birth, CURDATE()).
+--    - Each patient can have their own unique username & bcrypt password_hash
+--      to log in and enter/update their personal phone & intake_notes.
 -- ----------------------------------------------------------------------------
 CREATE TABLE patient (
     patient_id VARCHAR(20) NOT NULL,
@@ -39,22 +41,28 @@ CREATE TABLE patient (
     date_of_birth DATE NOT NULL,
     gender ENUM('Male', 'Female', 'Other') NOT NULL,
     phone VARCHAR(20) NOT NULL,
+    username VARCHAR(50) DEFAULT NULL,
+    password_hash VARCHAR(255) DEFAULT NULL,
+    intake_notes TEXT DEFAULT NULL,
     PRIMARY KEY (patient_id),
+    UNIQUE KEY uq_patient_username (username),
     KEY idx_patient_name (name),
     KEY idx_patient_phone (phone)
 ) ENGINE=InnoDB;
 
 -- ----------------------------------------------------------------------------
 -- 3. Checkup Table
+--    - Receptionists can book a checkup (vitals/diagnosis initially NULL).
+--    - Doctors record/complete blood_pressure, weight_kg, diagnosis, next_visit_date.
 -- ----------------------------------------------------------------------------
 CREATE TABLE checkup (
     checkup_id INT NOT NULL AUTO_INCREMENT,
     patient_id VARCHAR(20) NOT NULL,
     doctor_id VARCHAR(20) NOT NULL,
     checkup_date DATE NOT NULL,
-    blood_pressure VARCHAR(15) NOT NULL,
-    weight_kg DECIMAL(5,2) NOT NULL,
-    diagnosis TEXT NOT NULL,
+    blood_pressure VARCHAR(15) DEFAULT NULL,
+    weight_kg DECIMAL(5,2) DEFAULT NULL,
+    diagnosis TEXT DEFAULT NULL,
     next_visit_date DATE DEFAULT NULL,
     PRIMARY KEY (checkup_id),
     KEY idx_checkup_patient (patient_id),
@@ -86,24 +94,21 @@ CREATE TABLE test_result (
 ) ENGINE=InnoDB AUTO_INCREMENT=5001;
 
 -- ----------------------------------------------------------------------------
--- 5. Application Users Table (Role-Based Access Control)
---    Supports: Admin, Receptionist, Doctor, Lab Technician, Patient
+-- 5. Staff Users Table (Role-Based Access Control for Clinical & Admin Staff)
+--    Supports: Admin, Receptionist, Doctor, Lab Technician
+--    (Patient accounts authenticate directly via patient.username & password_hash)
 -- ----------------------------------------------------------------------------
 CREATE TABLE users (
     user_id INT NOT NULL AUTO_INCREMENT,
     username VARCHAR(50) NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     full_name VARCHAR(100) NOT NULL,
-    role ENUM('Admin', 'Receptionist', 'Doctor', 'Lab Technician', 'Patient') NOT NULL,
+    role ENUM('Admin', 'Receptionist', 'Doctor', 'Lab Technician') NOT NULL,
     linked_doctor_id VARCHAR(20) DEFAULT NULL,
-    linked_patient_id VARCHAR(20) DEFAULT NULL,
     PRIMARY KEY (user_id),
     UNIQUE KEY uq_users_username (username),
     CONSTRAINT fk_user_doctor
         FOREIGN KEY (linked_doctor_id) REFERENCES doctor (doctor_id)
-        ON UPDATE CASCADE ON DELETE SET NULL,
-    CONSTRAINT fk_user_patient
-        FOREIGN KEY (linked_patient_id) REFERENCES patient (patient_id)
         ON UPDATE CASCADE ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
@@ -117,13 +122,14 @@ INSERT INTO doctor (doctor_id, name, specialization, email) VALUES
 ('DOC-103', 'Dr. Meera Nair', 'Endocrinology', 'meera.nair@medicare-clinic.local'),
 ('DOC-104', 'Dr. Rohan Kulkarni', 'Pulmonology', 'rohan.kulkarni@medicare-clinic.local');
 
-INSERT INTO patient (patient_id, name, date_of_birth, gender, phone) VALUES
-('PAT-1001', 'Aarav Sharma', '1991-04-18', 'Male', '9845011223'),
-('PAT-1002', 'Priya Deshmukh', '1986-11-05', 'Female', '9880234567'),
-('PAT-1003', 'Karthik Reddy', '1974-07-22', 'Male', '9900147852'),
-('PAT-1004', 'Sneha Iyer', '1998-02-14', 'Female', '9741258963'),
-('PAT-1005', 'Mohammed Farhan', '1965-09-30', 'Male', '9611369258'),
-('PAT-1006', 'Divya Menon', '2003-06-12', 'Female', '9844785123');
+-- All demo patients use password: "password"
+INSERT INTO patient (patient_id, name, date_of_birth, gender, phone, username, password_hash, intake_notes) VALUES
+('PAT-1001', 'Aarav Sharma', '1991-04-18', 'Male', '9845011223', 'patient', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'No known drug allergies. Prefer morning checkups; mild seasonal sinus sensitivity.'),
+('PAT-1002', 'Priya Deshmukh', '1986-11-05', 'Female', '9880234567', 'priya', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Reporting afternoon fatigue; vegetarian diet, family history of Type 2 diabetes.'),
+('PAT-1003', 'Karthik Reddy', '1974-07-22', 'Male', '9900147852', 'karthik', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Monitoring home BP twice weekly; occasional mild morning headache.'),
+('PAT-1004', 'Sneha Iyer', '1998-02-14', 'Female', '9741258963', 'sneha', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Taking prescribed iron tablets after lunch; experiencing improved energy levels.'),
+('PAT-1005', 'Mohammed Farhan', '1965-09-30', 'Male', '9611369258', 'farhan', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Sensitive to dust and cold air; carries rescue inhaler.'),
+('PAT-1006', 'Divya Menon', '2003-06-12', 'Female', '9844785123', 'divya', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Annual college sports fitness clearance; no current symptoms.');
 
 INSERT INTO checkup (checkup_id, patient_id, doctor_id, checkup_date, blood_pressure, weight_kg, diagnosis, next_visit_date) VALUES
 (1001, 'PAT-1001', 'DOC-101', DATE_SUB(CURDATE(), INTERVAL 45 DAY), '126/82', 74.50, 'Mild seasonal upper respiratory tract infection; advised hydration and rest.', DATE_SUB(CURDATE(), INTERVAL 31 DAY)),
@@ -150,11 +156,10 @@ INSERT INTO test_result (checkup_id, test_name, result_value, unit) VALUES
 (1007, 'Fasting Blood Glucose', '86', 'mg/dL'),
 (1007, 'Hemoglobin', '13.4', 'g/dL');
 
--- Default Demo Users (password for all demo accounts: "password")
+-- Default Staff Demo Users (password for all demo accounts: "password")
 -- Standard PHP password_hash('password', PASSWORD_BCRYPT) hash
-INSERT INTO users (username, password_hash, full_name, role, linked_doctor_id, linked_patient_id) VALUES
-('admin', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'System Administrator', 'Admin', NULL, NULL),
-('reception', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Kavya Sharma (Front Desk)', 'Receptionist', NULL, NULL),
-('doctor', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Dr. Ananya Rao', 'Doctor', 'DOC-101', NULL),
-('labtech', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Suresh Babu (Lab Tech)', 'Lab Technician', NULL, NULL),
-('patient', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Aarav Sharma', 'Patient', NULL, 'PAT-1001');
+INSERT INTO users (username, password_hash, full_name, role, linked_doctor_id) VALUES
+('admin', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'System Administrator', 'Admin', NULL),
+('reception', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Kavya Sharma (Front Desk)', 'Receptionist', NULL),
+('doctor', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Dr. Ananya Rao', 'Doctor', 'DOC-101'),
+('labtech', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'Suresh Babu (Lab Tech)', 'Lab Technician', NULL);
