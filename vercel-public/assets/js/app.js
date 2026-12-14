@@ -152,7 +152,8 @@
         preselectPatientId: '',
         historyQuery: '',
         historyPatientId: '',
-        historyOrder: 'asc'
+        historyOrder: 'asc',
+        registeredBanner: null
     };
 
     function esc(val) {
@@ -558,7 +559,22 @@
             phone: ''
         };
 
+        const regBanner = state.registeredBanner;
+        state.registeredBanner = null;
+        const regBannerHtml = regBanner ? `
+        <div class="alert alert-success" role="status" style="flex-wrap:wrap;grid-column:1 / -1;">
+            <div>
+                <strong>Patient Registered:</strong> ${esc(regBanner.name)}
+                (<span class="mono">${esc(regBanner.patient_id)}</span>, Age ${esc(regBanner.age)} yrs) has been saved.
+            </div>
+            <div class="actions-row" style="gap:.45rem;">
+                <button type="button" class="btn btn-outline btn-sm" style="background:#fff;" data-open-history="${esc(regBanner.patient_id)}">View Patient Profile</button>
+                ${hasPermission('checkups_manage') ? `<button type="button" class="btn btn-primary btn-sm" data-log-checkup-for="${esc(regBanner.patient_id)}">Book Checkup Now</button>` : ''}
+            </div>
+        </div>` : '';
+
         return `
+        ${regBannerHtml}
         <div class="${canManage ? 'grid-sidebar-form' : ''}">
             ${canManage ? `
             <section class="card">
@@ -626,7 +642,7 @@
                         ${list.map((p) => {
                             const age = computeAge(p.date_of_birth);
                             const visits = state.db.checkups.filter((c) => c.patient_id === p.patient_id).length;
-                            return `<tr>
+                            return `<tr data-patient-row="1" data-search="${esc((p.patient_id + ' ' + p.name + ' ' + p.phone).toLowerCase())}">
                                 <td class="mono"><strong>${esc(p.patient_id)}</strong></td>
                                 <td><strong>${esc(p.name)}</strong></td>
                                 <td><span>${formatDate(p.date_of_birth)}</span><br><span class="badge badge-neutral">${esc(age)} yrs</span></td>
@@ -635,7 +651,8 @@
                                 <td>${visits}</td>
                                 <td>
                                     <div class="actions-row" style="gap:.35rem;">
-                                        <button type="button" class="btn btn-outline btn-sm" data-open-history="${esc(p.patient_id)}">History</button>
+                                        <button type="button" class="btn btn-outline btn-sm" data-open-history="${esc(p.patient_id)}">Profile</button>
+                                        ${hasPermission('checkups_manage') ? `<button type="button" class="btn btn-primary btn-sm" data-log-checkup-for="${esc(p.patient_id)}">Checkup</button>` : ''}
                                         ${canManage ? `<button type="button" class="btn btn-outline btn-sm" data-edit-patient="${esc(p.patient_id)}">Edit</button>` : ''}
                                         ${canManage && visits === 0 ? `<button type="button" class="btn btn-danger btn-sm" data-delete-patient="${esc(p.patient_id)}">Delete</button>` : ''}
                                     </div>
@@ -669,7 +686,22 @@
             b.checkup_date.localeCompare(a.checkup_date) || b.checkup_id - a.checkup_id
         );
 
+        const regBanner = state.registeredBanner;
+        state.registeredBanner = null;
+        const regBannerHtml = regBanner ? `
+        <div class="alert alert-success" role="status" style="flex-wrap:wrap;grid-column:1 / -1;">
+            <div>
+                <strong>Patient Registered:</strong> ${esc(regBanner.name)}
+                (<span class="mono">${esc(regBanner.patient_id)}</span>, Age ${esc(regBanner.age)} yrs) has been saved.
+            </div>
+            <div class="actions-row" style="gap:.45rem;">
+                <button type="button" class="btn btn-outline btn-sm" style="background:#fff;" data-open-history="${esc(regBanner.patient_id)}">View Patient Profile</button>
+                ${hasPermission('checkups_manage') ? `<button type="button" class="btn btn-primary btn-sm" data-log-checkup-for="${esc(regBanner.patient_id)}">Book Checkup Now</button>` : ''}
+            </div>
+        </div>` : '';
+
         return `
+        ${regBannerHtml}
         <div class="${canManage ? 'grid-sidebar-form' : ''}">
             ${canManage ? `
             <section class="card">
@@ -989,7 +1021,22 @@
 
     function renderDoctors() {
         const canManage = hasPermission('doctors_manage');
+        const regBanner = state.registeredBanner;
+        state.registeredBanner = null;
+        const regBannerHtml = regBanner ? `
+        <div class="alert alert-success" role="status" style="flex-wrap:wrap;grid-column:1 / -1;">
+            <div>
+                <strong>Patient Registered:</strong> ${esc(regBanner.name)}
+                (<span class="mono">${esc(regBanner.patient_id)}</span>, Age ${esc(regBanner.age)} yrs) has been saved.
+            </div>
+            <div class="actions-row" style="gap:.45rem;">
+                <button type="button" class="btn btn-outline btn-sm" style="background:#fff;" data-open-history="${esc(regBanner.patient_id)}">View Patient Profile</button>
+                ${hasPermission('checkups_manage') ? `<button type="button" class="btn btn-primary btn-sm" data-log-checkup-for="${esc(regBanner.patient_id)}">Book Checkup Now</button>` : ''}
+            </div>
+        </div>` : '';
+
         return `
+        ${regBannerHtml}
         <div class="${canManage ? 'grid-sidebar-form' : ''}">
             ${canManage ? `
             <section class="card">
@@ -1279,8 +1326,8 @@
                     showFieldError(pidInp, `Patient ID "${pid}" already exists.`);
                     valid = false;
                 }
-                if (name.length < 2 || name.length > 100) {
-                    showFieldError(nameInp, 'Enter full patient name (2–100 characters).');
+                if (name.length < 2 || name.length > 100 || !/^[A-Za-z][A-Za-z\s.'-]{1,99}$/.test(name)) {
+                    showFieldError(nameInp, 'Enter a valid full name (2–100 characters; letters and spaces only).');
                     valid = false;
                 }
                 const age = computeAge(dob);
@@ -1296,12 +1343,21 @@
                 if (!/^\d{10,15}$/.test(digits)) {
                     showFieldError(phoneInp, 'Enter a valid phone number containing 10 to 15 digits.');
                     valid = false;
+                } else {
+                    const dupPhone = state.db.patients.find((p) => {
+                        if (mode === 'update' && p.patient_id === pid) return false;
+                        return p.phone.replace(/[\s\-+()]/g, '') === digits;
+                    });
+                    if (dupPhone) {
+                        showFieldError(phoneInp, `Phone number is already registered to ${dupPhone.patient_id}.`);
+                        valid = false;
+                    }
                 }
                 if (!valid) return;
 
                 if (mode === 'create') {
                     state.db.patients.push({ patient_id: pid, name, date_of_birth: dob, gender, phone });
-                    setFlash('success', `Patient "${name}" (${pid}) registered successfully.`);
+                    state.registeredBanner = { patient_id: pid, name, age };
                 } else {
                     const existing = findPatient(pid);
                     if (existing) {
@@ -1342,6 +1398,16 @@
             });
         });
 
+        const patientFilterInput = document.getElementById('patientFilterInput');
+        if (patientFilterInput) {
+            patientFilterInput.addEventListener('input', () => {
+                const term = patientFilterInput.value.trim().toLowerCase();
+                app.querySelectorAll('[data-patient-row]').forEach((row) => {
+                    const hay = row.getAttribute('data-search') || '';
+                    row.style.display = (!term || hay.includes(term)) ? '' : 'none';
+                });
+            });
+        }
         const patientFilterForm = document.getElementById('patientFilterForm');
         if (patientFilterForm) {
             patientFilterForm.addEventListener('submit', (e) => {

@@ -153,8 +153,8 @@
 
             if (name) {
                 const nameVal = name.value.trim();
-                if (nameVal.length < 2 || nameVal.length > 100) {
-                    showFieldError(name, 'Enter full patient name (2–100 characters).');
+                if (nameVal.length < 2 || nameVal.length > 100 || !/^[A-Za-z][A-Za-z\s.'-]{1,99}$/.test(nameVal)) {
+                    showFieldError(name, 'Enter a valid full name (2–100 characters; letters and spaces only).');
                     valid = false;
                 }
             }
@@ -441,4 +441,18 @@
             loginForm.submit();
         });
     });
+
+    // ------------------------------------------------------------------------
+    // 7. Live Quick Search Filter on Registered Patients Table
+    // ------------------------------------------------------------------------
+    const quickSearchInput = document.getElementById('patientQuickSearch');
+    if (quickSearchInput) {
+        quickSearchInput.addEventListener('input', function () {
+            const term = quickSearchInput.value.trim().toLowerCase();
+            document.querySelectorAll('[data-patient-row]').forEach(function (row) {
+                const hay = row.getAttribute('data-search') || '';
+                row.style.display = (!term || hay.includes(term)) ? '' : 'none';
+            });
+        });
+    }
 })();

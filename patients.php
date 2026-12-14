@@ -76,8 +76,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = 'Patient ID must be 3–20 characters (letters, numbers, or hyphens).';
         }
     }
-    if (mb_strlen($name) < 2 || mb_strlen($name) > 100) {
-        $errors[] = 'Patient name must be between 2 and 100 characters.';
+    if (mb_strlen($name) < 2 || mb_strlen($name) > 100 || !preg_match('/^[A-Za-z][A-Za-z\s.\'-]{1,99}$/', $name)) {
+        $errors[] = 'Full name must be 2–100 characters and contain only letters, spaces, periods, hyphens, or apostrophes.';
     }
     $calcAge = calculate_age($dob);
     if ($calcAge === null || $calcAge < 0 || $calcAge > 125) {
@@ -86,9 +86,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!in_array($gender, ['Male', 'Female', 'Other'], true)) {
         $errors[] = 'Please select a valid gender.';
     }
-    $digitsOnly = preg_replace('/[\s\-+()]/', '', $phone);
-    if (!preg_match('/^\d{10,15}$/', (string) $digitsOnly)) {
+    $digitsOnly = (string) preg_replace('/[\s\-+()]/', '', $phone);
+    if (!preg_match('/^\d{10,15}$/', $digitsOnly)) {
         $errors[] = 'Phone number must contain 10 to 15 digits.';
+    }
+
+    if (empty($errors)) {
+        // Check duplicate phone number across other patients
+        $phoneCheckSql = $action === 'create'
+            ? 'SELECT patient_id, phone FROM patient'
+            : 'SELECT patient_id, phone FROM patient WHERE patient_id <> :pid';
+        $phoneStmt = $pdo->prepare($phoneCheckSql);
+        $phoneStmt->execute($action === 'create' ? [] : ['pid' => $patientId]);
+        while ($row = $phoneStmt->fetch()) {
+            $existingDigits = (string) preg_replace('/[\s\-+()]/', '', $row['phone']);
+            if ($existingDigits !== '' && $existingDigits === $digitsOnly) {
+                $errors[] = 'Phone number "' . $phone . '" is already registered to patient ' . $row['patient_id'] . '.';
+                break;
+            }
+        }
     }
 
     if (empty($errors)) {
@@ -98,20 +114,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ((int) $dupStmt->fetchColumn() > 0) {
                 $errors[] = 'Patient ID "' . $patientId . '" already exists. Please use a unique Patient ID.';
             } else {
-                $ins = $pdo->prepare(
-                    'INSERT INTO patient (patient_id, name, date_of_birth, gender, phone)
-                     VALUES (:pid, :name, :dob, :gender, :phone)'
-                );
-                $ins->execute([
-                    'pid'    => $patientId,
-                    'name'   => $name,
-                    'dob'    => $dob,
-                    'gender' => $gender,
-                    'phone'  => $phone,
-                ]);
-                set_flash('success', 'Patient "' . $name . '" (' . $patientId . ') registered successfully.');
-                header('Location: patients.php');
-                exit;
+                try {
+                    $ins = $pdo->prepare(
+                        'INSERT INTO patient (patient_id, name, date_of_birth, gender, phone)
+                         VALUES (:pid, :name, :dob, :gender, :phone)'
+                    );
+                    $ins->execute([
+                        'pid'    => $patientId,
+                        'name'   => $name,
+                        'dob'    => $dob,
+                        'gender' => $gender,
+                        'phone'  => $phone,
+                    ]);
+                    $_SESSION['registered_patient'] = [
+                        'patient_id' => $patientId,
+                        'name'       => $name,
+                        'age'        => $calcAge,
+                    ];
+                    header('Location: patients.php');
+                    exit;
+                } catch (PDOException $ex) {
+                    if ($ex->getCode() === '23000') {
+                        $errors[] = 'Duplicate Patient ID or phone conflict detected. Please verify the details and try again.';
+                    } else {
+                        throw $ex;
+                    }
+                }
             }
         } elseif ($action === 'update') {
             $upd = $pdo->prepare(
@@ -177,8 +205,32 @@ $formValues = $editPatient ?? [
     'phone'         => $_POST['phone'] ?? '',
 ];
 
+$registeredPatientBanner = $_SESSION['registered_patient'] ?? null;
+unset($_SESSION['registered_patient']);
+
 require_once __DIR__ . '/includes/header.php';
 ?>
+
+<?php if ($registeredPatientBanner): ?>
+    <div class="alert alert-success" role="status" style="flex-wrap:wrap;">
+        <div>
+            <strong>Patient Registered:</strong>
+            <?= e($registeredPatientBanner['name']) ?>
+            (<span class="mono"><?= e($registeredPatientBanner['patient_id']) ?></span>,
+            Age <?= e((string) $registeredPatientBanner['age']) ?> yrs) has been saved.
+        </div>
+        <div class="actions-row" style="gap:.45rem;">
+            <a href="history.php?patient_id=<?= urlencode($registeredPatientBanner['patient_id']) ?>" class="btn btn-outline btn-sm" style="background:#fff;">
+                View Patient Profile
+            </a>
+            <?php if (has_permission('checkups_manage')): ?>
+                <a href="checkups.php?patient_id=<?= urlencode($registeredPatientBanner['patient_id']) ?>" class="btn btn-primary btn-sm">
+                    Book Checkup Now
+                </a>
+            <?php endif; ?>
+        </div>
+    </div>
+<?php endif; ?>
 
 <?php if (!empty($errors)): ?>
     <div class="alert alert-error" role="alert">
@@ -299,12 +351,13 @@ require_once __DIR__ . '/includes/header.php';
                 <input
                     type="text"
                     class="form-control"
+                    id="patientQuickSearch"
                     name="q"
                     value="<?= e($filterQuery) ?>"
-                    placeholder="Filter ID, name, phone..."
-                    style="width:200px;padding:.4rem .65rem;"
+                    placeholder="Quick search ID, name, phone..."
+                    style="width:220px;padding:.4rem .65rem;"
                 >
-                <button type="submit" class="btn btn-outline btn-sm">Filter</button>
+                <button type="submit" class="btn btn-outline btn-sm">Search</button>
                 <?php if ($filterQuery !== ''): ?>
                     <a href="patients.php" class="btn btn-outline btn-sm">Reset</a>
                 <?php endif; ?>
@@ -329,7 +382,10 @@ require_once __DIR__ . '/includes/header.php';
                         </thead>
                         <tbody>
                         <?php foreach ($patients as $p): ?>
-                            <tr>
+                            <tr
+                                data-patient-row="1"
+                                data-search="<?= e(strtolower($p['patient_id'] . ' ' . $p['name'] . ' ' . $p['phone'])) ?>"
+                            >
                                 <td class="mono"><strong><?= e($p['patient_id']) ?></strong></td>
                                 <td><strong><?= e($p['name']) ?></strong></td>
                                 <td>
@@ -341,7 +397,10 @@ require_once __DIR__ . '/includes/header.php';
                                 <td><?= e((string) $p['visit_count']) ?></td>
                                 <td>
                                     <div class="actions-row" style="gap:.35rem;">
-                                        <a href="history.php?patient_id=<?= urlencode($p['patient_id']) ?>" class="btn btn-outline btn-sm">History</a>
+                                        <a href="history.php?patient_id=<?= urlencode($p['patient_id']) ?>" class="btn btn-outline btn-sm">Profile</a>
+                                        <?php if (has_permission('checkups_manage')): ?>
+                                            <a href="checkups.php?patient_id=<?= urlencode($p['patient_id']) ?>" class="btn btn-primary btn-sm">Checkup</a>
+                                        <?php endif; ?>
                                         <?php if ($canManage): ?>
                                             <a href="patients.php?edit=<?= urlencode($p['patient_id']) ?>" class="btn btn-outline btn-sm">Edit</a>
                                             <?php if ((int) $p['visit_count'] === 0): ?>
